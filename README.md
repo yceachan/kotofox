@@ -2,11 +2,12 @@
 
 Kotofox 把 Musicfox、tmux 和 Kotonoha 集成到一个 KDE 应用入口。
 本版用于 Fedora 44、KDE Wayland、x86_64 和系统 Qt 6.11。
-构建包包含 Musicfox 5.1.0、Kotonoha 0.2.3、歌词原生库和 UniDesktop 托盘库。
+构建包包含 Musicfox、Kotonoha、歌词原生库和 UniDesktop 托盘库。
 Python、PyQt6、qasync、aiohttp、dbus-fast、Ghostty 和 tmux 使用本机已安装的版本。
 
 在本目录执行 `./build-local.sh`。
-构建使用 `/tmp`，只下载并解包开发头文件，不安装系统软件包。
+构建在 `/tmp` 中编译 Musicfox，并解包所需的构建依赖，不安装系统软件包。
+构建脚本为 Musicfox 5.1.1 应用[播放补丁](musicfox-playback.patch)。Beep 会等 FLAC 元数据到齐再解码，正常读到文件末尾就切歌。启动解码失败时，播放器按 `maxPlayErrCount` 限制连续跳过的曲目数。重启后首次按托盘播放键会加载上次保存的曲目。
 输出位于 `.packages/kotofox-0.1.0-fedora44-x86_64.tar.gz`。
 上游版本和二进制校验值保存在包内的 `manifest.json`。
 

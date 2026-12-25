@@ -1,0 +1,233 @@
+diff --git a/internal/player/beep_player.go b/internal/player/beep_player.go
+index 6c89c7e..052b7f3 100644
+--- a/internal/player/beep_player.go
++++ b/internal/player/beep_player.go
+@@ -103,6 +103,7 @@ func (p *beepPlayer) listen() {
+ 		ctx        context.Context
+ 		cancel     context.CancelFunc
+ 		prevSongId int64
++		failures   int
+ 		doneHandle = func() {
+ 			select {
+ 			case done <- struct{}{}:
+@@ -126,6 +127,7 @@ func (p *beepPlayer) listen() {
+ 		case <-done:
+ 			p.Stop()
+ 		case music := <-p.musicChan:
++			var copied chan struct{}
+ 			p.l.Lock()
+ 			// curMusic is read by CurMusic() (UI thread) under p.l, so assign
+ 			// it while holding the lock too.
+@@ -142,6 +144,7 @@ func (p *beepPlayer) listen() {
+ 			ctx, cancel = context.WithCancel(context.Background())
+ 
+ 			if prevSongId != p.curMusic.Id || !filex.FileOrDirExists(cacheFile) {
++				prevSongId = 0
+ 				// FIXME: 先这样处理，暂时没想到更好的办法
+ 				_ = os.Remove(cacheFile)
+ 				if p.cacheReader, err = os.OpenFile(cacheFile, os.O_CREATE|os.O_TRUNC|os.O_RDONLY, 0o666); err != nil {
+@@ -156,19 +159,28 @@ func (p *beepPlayer) listen() {
+ 					if err != nil {
+ 						panic(err)
+ 					}
+-				} else if resp, err = p.httpClient.Get(p.curMusic.URL); err != nil {
+-					p.stopNoLock()
+-					goto nextLoop
+ 				} else {
++					var req *http.Request
++					if req, err = http.NewRequestWithContext(ctx, http.MethodGet, p.curMusic.URL, nil); err != nil {
++						goto startFailed
++					}
++					if resp, err = p.httpClient.Do(req); err != nil {
++						goto startFailed
++					}
+ 					reader = resp.Body
+ 				}
+ 
+ 				// 边下载边播放
++				copied = make(chan struct{})
+ 				go func(ctx context.Context, cacheWFile *os.File, read io.ReadCloser) {
+-					_, _ = iox.CopyClose(ctx, cacheWFile, read)
++					_, copyErr := iox.CopyClose(ctx, cacheWFile, read)
++					close(copied)
++					if copyErr != nil && ctx.Err() == nil {
++						slog.Error("audio copy failed", "error", copyErr)
++					}
+ 					p.l.Lock()
+ 					defer p.l.Unlock()
+-					if p.curStreamer == nil {
++					if ctx.Err() != nil || p.curStreamer == nil {
+ 						// nil说明外层解析还没开始或解析失败，这里直接退出
+ 						return
+ 					}
+@@ -196,14 +208,8 @@ func (p *beepPlayer) listen() {
+ 					p.cacheDownloaded = true
+ 				}(ctx, p.cacheWriter, reader)
+ 
+-				N := 512
+-				if p.curMusic.Type == Flac {
+-					N *= 4
+-				}
+-				if err = iox.WaitForNBytes(p.cacheReader, N, time.Millisecond*100, 50); err != nil {
+-					slog.Error("WaitForNBytes err", slogx.Error(err))
+-					p.stopNoLock()
+-					goto nextLoop
++				if err = iox.WaitForNBytes(p.cacheReader, 512, time.Millisecond*100, 50); err != nil {
++					goto startFailed
+ 				}
+ 			} else {
+ 				// 单曲循环以及歌单只有一首歌时不再请求网络
+@@ -217,11 +223,15 @@ func (p *beepPlayer) listen() {
+ 			// 解码前按内容嗅探修正类型，避免 gapless 重载分支与 Seek 门控误判。
+ 			if t, sniffed := sniffFormat(p.cacheReader); sniffed {
+ 				p.curMusic.Type = t
++				if t == Flac && copied != nil {
++					if err = waitForFLAC(p.cacheReader, copied); err != nil {
++						goto startFailed
++					}
++				}
+ 			}
+ 
+ 			if p.curStreamer, p.curFormat, err = decodeSong(p.curMusic.Type, p.cacheReader, p.curMusic.Duration, p.cacheDownloaded); err != nil {
+-				p.stopNoLock()
+-				goto nextLoop
++				goto startFailed
+ 			}
+ 
+ 			slog.Info("current song sample rate", slog.Int("sample_rate", int(p.curFormat.SampleRate)))
+@@ -259,8 +269,22 @@ func (p *beepPlayer) listen() {
+ 			})
+ 			p.resumeNoLock()
+ 			prevSongId = p.curMusic.Id
+-
+-		nextLoop:
++			failures = 0
++			p.l.Unlock()
++			continue
++
++		startFailed:
++			cancel()
++			slog.Error("audio start failed", "song_id", music.Id, "error", err)
++			// After natural track end we're already stopped. Notify the queue
++			// explicitly so it can advance, respecting the configured limit.
++			failures++
++			if failures < configs.AppConfig.Player.MaxPlayErrCount {
++				p.setState(types.Stopped)
++			} else {
++				failures = 0
++				p.stopNoLock()
++			}
+ 			p.l.Unlock()
+ 		}
+ 	}
+@@ -579,7 +603,9 @@ func (p *beepPlayer) streamer(samples [][2]float64) (n int, ok bool) {
+ 
+ 		err := p.curStreamer.Err()
+ 		downloaded := p.cacheDownloaded
+-		if err == nil && (streamOK || downloaded) {
++		// Linux libFLAC reports io.EOF on normal completion. Retrying
++		// a completed file would pause for four five-second intervals.
++		if (downloaded && err == io.EOF) || (err == nil && (streamOK || downloaded)) {
+ 			p.l.Unlock()
+ 			return filled, streamOK
+ 		}
+diff --git a/internal/player/flac_cache.go b/internal/player/flac_cache.go
+new file mode 100644
+index 0000000..35bc90b
+--- /dev/null
++++ b/internal/player/flac_cache.go
+@@ -0,0 +1,46 @@
++package player
++
++import (
++	"context"
++	"encoding/binary"
++	"io"
++	"time"
++)
++
++// libFLAC treats the current end of a growing file as final. Skip metadata
++// (including embedded pictures) by length and buffer a little audio first.
++// ReadAt leaves the decoder's cursor at the FLAC signature.
++func waitForFLAC(r io.ReaderAt, copied <-chan struct{}) error {
++	timeout := time.NewTimer(5 * time.Second)
++	defer timeout.Stop()
++	ticker := time.NewTicker(50 * time.Millisecond)
++	defer ticker.Stop()
++
++	const audioBuffer = 64 * 1024
++	offset := int64(4) // fLaC
++	var header [4]byte
++	last := false
++	for {
++		if _, err := r.ReadAt(header[:], offset); err == nil {
++			if last {
++				return nil
++			}
++			offset += 4 + int64(binary.BigEndian.Uint32(header[:])&0xffffff)
++			last = header[0]&0x80 != 0
++			if last {
++				offset += audioBuffer - int64(len(header))
++			}
++			continue
++		} else if err != io.EOF {
++			return err
++		}
++		select {
++		case <-copied:
++			// Short files and malformed input are handled by the decoder.
++			return nil
++		case <-timeout.C:
++			return context.DeadlineExceeded
++		case <-ticker.C:
++		}
++	}
++}
+diff --git a/internal/ui/player.go b/internal/ui/player.go
+index f655739..fd3e42d 100644
+--- a/internal/ui/player.go
++++ b/internal/ui/player.go
+@@ -321,7 +321,7 @@ func (p *Player) PlaySong(song structs.Song, direction PlayDirection) {
+ }
+ 
+ func (p *Player) StartPlay() {
+-	if len(p.Playlist()) <= p.CurSongIndex() {
++	if index := p.CurSongIndex(); index < 0 || index >= len(p.Playlist()) {
+ 		return
+ 	}
+ 	p.PlaySong(p.CurSong(), DurationNext)
+@@ -638,12 +638,17 @@ func (p *Player) handleControlSignal(signal CtrlSignal) {
+ 	switch signal.Type {
+ 	case CtrlPaused:
+ 		p.Pause()
+-	case CtrlResume:
+-		p.Resume()
++	case CtrlResume, CtrlToggle:
++		// A restored playlist has a current song but no decoded stream.
++		if state := p.State(); state == types.Stopped || state == types.Unknown {
++			p.StartPlay()
++		} else if signal.Type == CtrlToggle {
++			p.Toggle()
++		} else {
++			p.Resume()
++		}
+ 	case CtrlStop:
+ 		p.Stop()
+-	case CtrlToggle:
+-		p.Toggle()
+ 	case CtrlPrevious:
+ 		p.PreviousSong(true)
+ 	case CtrlNext:
+diff --git a/utils/iox/io.go b/utils/iox/io.go
+index 8c1fe1a..656de65 100644
+--- a/utils/iox/io.go
++++ b/utils/iox/io.go
+@@ -37,7 +37,7 @@ func WaitForNBytes(r io.ReadSeeker, N int, interval time.Duration, retryTime int
+ 		t = make([]byte, N)
+ 		_, err = io.ReadFull(r, t)
+ 		_, _ = r.Seek(0, 0)
+-		if err != io.EOF {
++		if err != io.EOF && err != io.ErrUnexpectedEOF {
+ 			break
+ 		}
+ 		<-time.After(interval)
