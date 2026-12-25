@@ -7,9 +7,13 @@ Python、PyQt6、qasync、aiohttp、dbus-fast、Ghostty 和 tmux 使用本机已
 
 在本目录执行 `./build-local.sh`。
 构建在 `/tmp` 中编译 Musicfox，并解包所需的构建依赖，不安装系统软件包。
-构建脚本为 Musicfox 5.1.1 应用[播放补丁](musicfox-playback.patch)。Beep 会等 FLAC 元数据到齐再解码，正常读到文件末尾就切歌。启动解码失败时，播放器按 `maxPlayErrCount` 限制连续跳过的曲目数。重启后首次按托盘播放键会加载上次保存的曲目。
 输出位于 `.packages/kotofox-0.1.0-fedora44-x86_64.tar.gz`。
 上游版本和二进制校验值保存在包内的 `manifest.json`。
+
+构建脚本为 Musicfox 5.1.1 应用[播放补丁](musicfox-playback.patch)。升级时可分两部分核对上游实现。
+
+- [Beep 播放与切歌 #774](https://github.com/go-musicfox/go-musicfox/pull/774) 处理 FLAC 元数据分批到达、正常读到文件末尾和启动失败后的队列推进。连续失败次数受 `maxPlayErrCount` 限制。
+- [媒体键恢复播放 #710](https://github.com/go-musicfox/go-musicfox/pull/710) 已合入上游。重启后首次按托盘播放键会加载上次保存的曲目。
 
 把包解压到 `/tmp`，执行解压目录中的 `./try-local.sh`。
 执行 `~/.local/bin/kotofox open` 打开播放器。
