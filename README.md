@@ -1,51 +1,52 @@
-# Kotofox 本机原型
+# Kotofox
 
-Kotofox 把 Musicfox、tmux 和 Kotonoha 集成到一个 KDE 应用入口。
-本版用于 Fedora 44、KDE Wayland、x86_64 和系统 Qt 6.11。
-构建包包含 Musicfox、Kotonoha、歌词原生库和 UniDesktop 托盘库。
-Python、PyQt6、qasync、aiohttp、dbus-fast、Ghostty 和 tmux 使用本机已安装的版本。
+Kotofox 把 Musicfox 播放器、tmux 后台会话和 Kotonoha 桌面歌词整合到一个 KDE 应用入口。关闭播放器窗口后，音乐继续播放，托盘仍可控制播放和歌词。
 
-在本目录执行 `./build-local.sh`。
-构建在 `/tmp` 中编译 Musicfox，并解包所需的构建依赖，不安装系统软件包。
-输出位于 `.packages/kotofox-0.1.0-fedora44-x86_64.tar.gz`。
-上游版本和二进制校验值保存在包内的 `manifest.json`。
+当前版本是 Fedora 44 x86_64、KDE Wayland 和 Qt 6.11 环境下的本机原型。跨机器安装与回滚脚本留待功能审阅后处理。
 
-构建脚本为 Musicfox 5.1.1 应用[播放补丁](musicfox-playback.patch)。升级时可分两部分核对上游实现。
+## 构建与首次试用
+
+在仓库根目录执行 [`./build-local.sh`](build-local.sh)。脚本在 `/tmp` 中编译依赖并解包开发用 RPM，不安装系统软件包。构建产物位于 `.packages/kotofox-0.1.0-fedora44-x86_64.tar.gz`。
+
+> 歌词库构建依赖脚本中指定版本的 Qt 和 LayerShellQt 开发包。Fedora 44 软件源更新后，先核对这些版本是否仍可下载。
+
+构建需要 Go、Rust、C/C++ 工具链和本机安装的 Kotonoha 0.2.3。试用包内含 Musicfox、Kotonoha、按 Qt 6.11 重编译的歌词库和 UniDesktop 托盘库。运行时使用系统的 Python、PyQt6、qasync、aiohttp、dbus-fast、Ghostty 和 tmux。
+
+首次试用时，在仓库根目录执行以下命令。[`try-local.sh`](try-local.sh) 遇到已有的 `~/.local/lib/kotofox` 目录会停止，保留原安装。
+
+```sh
+tar -xzf .packages/kotofox-0.1.0-fedora44-x86_64.tar.gz -C /tmp
+/tmp/kotofox-0.1.0/try-local.sh
+~/.local/bin/kotofox open
+```
+
+## 播放与桌面歌词
+
+从 KDE 应用菜单打开 Kotofox，可将入口固定到任务栏。重复打开会恢复同一个 Ghostty 窗口。执行 `~/.local/bin/kotofox manage` 可打开管理窗口。
+
+- **后台播放**　Kotofox 复用默认 tmux 服务中的 `musicfox` 会话，沿用现有 tmux 和 Ghostty 配置。关闭窗口或按 `Ctrl+Z` 后会话继续运行。
+- **托盘控制**　右键托盘可切歌、暂停、显示或隐藏播放器窗口和桌面歌词、切换歌词穿透并打开歌词设置。“退出 Kotofox，保留播放”关闭管理进程和歌词。“退出并停止播放器”还会关闭 `musicfox` 会话。
+- **桌面歌词**　Kotonoha 通过 MPRIS 跟随 Musicfox，沿用原有歌词来源与缓存。首次启动时将外观配置复制到 `~/.config/kotofox/lyrics.json`，之后独立保存。Kotofox 只注册一个托盘，与独立运行的 Kotonoha 共用实例锁，两者不能同时启动。
+
+## 上游依赖
+
+**UniDesktop SDK** 使用官方 [v0.2.1](https://github.com/UniDesktop/SDK/releases/tag/v0.2.1)，构建脚本固定到发布提交 [`a74bd2c`](https://github.com/UniDesktop/SDK/commit/a74bd2cf372efad2407d6be4b57739e682cf1d9a)。该版本已包含 [Linux 托盘菜单修复 #3](https://github.com/UniDesktop/SDK/pull/3)。KDE 通过 `Menu` 属性取得对象路径，再调用 `GetLayout` 读取菜单。构建时直接从官方源码编译 `libuda_ffi.so`，无需额外托盘补丁。
+
+**Musicfox 5.1.1** 仍应用[本地播放补丁](musicfox-playback.patch)。升级时可分两部分核对上游实现。
 
 - [Beep 播放与切歌 #774](https://github.com/go-musicfox/go-musicfox/pull/774) 处理 FLAC 元数据分批到达、正常读到文件末尾和启动失败后的队列推进。连续失败次数受 `maxPlayErrCount` 限制。
 - [媒体键恢复播放 #710](https://github.com/go-musicfox/go-musicfox/pull/710) 已合入上游。重启后首次按托盘播放键会加载上次保存的曲目。
 
-把包解压到 `/tmp`，执行解压目录中的 `./try-local.sh`。
-执行 `~/.local/bin/kotofox open` 打开播放器。
-执行 `~/.local/bin/kotofox manage` 打开管理窗口。
-KDE 应用菜单中的入口名为 Kotofox。
-可以把该入口固定到任务栏。
+包内 `manifest.json` 记录各组件来源和文件校验值。核对托盘库时查看 `uda_source`、`uda_tag`、`uda_commit` 和 `sha256["lib/libuda_ffi.so"]`。
 
-Kotofox 复用正常 tmux 服务中的 `musicfox` 会话。
-启动时读取现有 tmux 配置。
-已有会话直接复用，不启动第二个播放器。
-播放器窗口使用 Ghostty，读取现有字体、主题和快捷键配置。
-重复打开会恢复同一个窗口。KWin 将该窗口关联到 Kotofox 任务栏入口。
-关闭 Ghostty 或按 `Ctrl+Z` 后，播放器继续运行。
-右键托盘可以控制播放器窗口、桌面歌词、歌词穿透、歌词设置和播放。
-“退出 Kotofox，保留播放”只退出管理进程和歌词。
-“退出并停止播放器”还会关闭 `musicfox` 会话。
+## 代码与验证
 
-歌词配置保存在 `~/.config/kotofox/lyrics.json`。
-首次启动时复制原 Kotonoha 的外观配置，之后独立保存。
-歌词只跟随 Musicfox 的 MPRIS 接口。MPRIS 是桌面的媒体控制接口。
-Kotonoha 原有的歌词来源和缓存继续使用。
-Kotofox 只显示一个托盘，不注册 Kotonoha 原来的托盘。
-单独的 Kotonoha 实例与 Kotofox 共用实例锁，不能同时启动。
+[`src/main.py`](src/main.py) 管理进程和窗口，[`src/player.py`](src/player.py) 管理 tmux 会话，[`src/tray.py`](src/tray.py) 通过 UniDesktop C 接口创建托盘并分发菜单事件，[`src/lyrics.py`](src/lyrics.py) 对接 Kotonoha。
 
-UniDesktop 的原版菜单数据格式会导致托盘的 D-Bus 连接中断。
-构建脚本直接使用[修复提交 `622436a`](https://github.com/yceachan/SDK/commit/622436a3d665fdd9cfe769fc85b049eadcd38e65)，替换原来的本地补丁。
-该提交修正 `GetLayout` 的数据格式和托盘 `Menu` 属性类型，删除无效的空结构。测试覆盖菜单发现和真实 D-Bus 传输。
-SDK 源码和构建产物保存在 `/tmp`。包内记录提交和动态库校验值。
-本机原 Kotonoha 的歌词库按 Qt 6.10 编译，因此包内重编译了 Qt 6.11 的歌词库。
+| 用途 | 命令 |
+| --- | --- |
+| 测试隔离 tmux 会话的生命周期 | `python3 -m unittest discover -s tests -v` |
+| 检查本机运行状态 | `~/.local/bin/kotofox status` |
+| 查看服务日志 | `journalctl --user -u kotofox.service` |
 
-执行 `python3 -m unittest discover -s tests -v` 检查隔离 tmux 会话的生命周期。
-检查试用进程时执行 `~/.local/bin/kotofox status`。
-读取进程日志时执行 `journalctl --user -u kotofox.service`。
-本次实机结果在 `review.html`，它由 `evidence.json` 生成。
-本版提供当前机器的试用包。跨机器安装和回滚流程在功能审阅后处理。
+[2026 年 10 月 5 日的实机记录](review.html) 由当时的 [evidence.json](evidence.json) 生成，保留了官方发布前验证托盘修复时使用的 fork 提交。

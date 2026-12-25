@@ -2,8 +2,8 @@
 # Fedora 44 x86_64 prototype. Build output and downloaded headers stay in /tmp.
 set -euo pipefail
 kotofox_source=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-kotofox_uda_source=https://github.com/yceachan/SDK.git
-kotofox_uda_commit=622436a3d665fdd9cfe769fc85b049eadcd38e65
+kotofox_uda_source=https://github.com/UniDesktop/SDK.git
+kotofox_uda_commit=a74bd2cf372efad2407d6be4b57739e682cf1d9a # v0.2.1
 kotofox_musicfox_version=5.1.1
 kotofox_musicfox_source=https://github.com/go-musicfox/go-musicfox
 kotofox_work=$(mktemp -d /tmp/kotofox-build.XXXXXX)
@@ -43,6 +43,7 @@ git clone --quiet --depth 1 --branch "v$kotofox_musicfox_version" \
 cp "$kotofox_work/musicfox/LICENSE" "$kotofox_stage/licenses/Musicfox"
 git clone --quiet "$kotofox_uda_source" "$kotofox_work/uda"
 git -C "$kotofox_work/uda" checkout --quiet "$kotofox_uda_commit"
+kotofox_uda_tag=$(git -C "$kotofox_work/uda" describe --tags --exact-match)
 cargo build --release --locked --manifest-path "$kotofox_work/uda/Cargo.toml" -p uda-ffi > "$kotofox_work/uda-build.log" 2>&1
 cp "$kotofox_work/uda/target/release/libuda_ffi.so" "$kotofox_stage/lib/"
 cp "$kotofox_work/uda/LICENSE-MIT" "$kotofox_stage/licenses/UDA-MIT"
@@ -85,11 +86,11 @@ g++ -O2 -std=c++17 -shared -fPIC -DKOTONOHA_HAVE_BLUR \
     -o "$kotofox_stage/vendor/kotonoha/libkoto-layer.so" \
     > "$kotofox_work/native-build.log" 2>&1
 /usr/bin/python3 -s - "$kotofox_stage" "$kotofox_uda_source" "$kotofox_uda_commit" \
-    "$kotofox_musicfox_version" "$kotofox_musicfox_source" <<'PY'
+    "$kotofox_musicfox_version" "$kotofox_musicfox_source" "$kotofox_uda_tag" <<'PY'
 import hashlib, json, pathlib, sys
 stage = pathlib.Path(sys.argv[1])
 manifest = {'version': '0.1.0', 'target': 'Fedora 44 KDE Wayland x86_64 / system Qt 6.11',
-    'uda_source': sys.argv[2], 'uda_commit': sys.argv[3],
+    'uda_source': sys.argv[2], 'uda_commit': sys.argv[3], 'uda_tag': sys.argv[6],
     'kotonoha_commit': '175cfcc04ffb67fbbba26c76437275083090233a',
     'kotonoha_version': '0.2.3', 'musicfox_version': sys.argv[4],
     'musicfox_source': f'{sys.argv[5]}/tree/v{sys.argv[4]}',
